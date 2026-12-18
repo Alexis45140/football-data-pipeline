@@ -24,40 +24,54 @@ jobs:
           BSD_API_KEY: ${{ secrets.BSD_API_KEY }}
         run: |
           cat > essai.py <<'PY'
-          import json
           import os
           from collections import Counter
 
           import requests
 
-          URL = "https://sports.bzzoiro.com/api/v2/transfers/"
-          lignes = []
-          for offset in range(0, 500, 100):
-              r = requests.get(
-                  URL,
-                  params={"limit": 100, "offset": offset},
-                  headers={"Authorization": f"Token {os.environ['BSD_API_KEY'].strip()}"},
-                  timeout=60,
-              )
-              print("RESULTAT offset", offset, "HTTP", r.status_code)
+          BASE = "https://sports.bzzoiro.com/api/v2/"
+          s = requests.Session()
+          s.headers["Authorization"] = f"Token {os.environ['BSD_API_KEY'].strip()}"
+
+
+          def page(chemin, **p):
+              r = s.get(BASE + chemin, params=p, timeout=60)
               if r.status_code != 200:
-                  print("RESULTAT   ", r.text[:300])
-                  break
-              corps = r.json()
-              lot = corps.get("results") or []
-              lignes += lot
-              if offset == 0:
-                  print("RESULTAT total annonce", corps.get("count"), "cles", list(lot[0]) if lot else None)
-                  for x in lot[:2]:
-                      print("RESULTAT exemple", json.dumps(x, ensure_ascii=False))
-          if lignes:
-              dates = sorted(x["transfer_date"] for x in lignes if x.get("transfer_date"))
-              print("RESULTAT lignes", len(lignes), "ids uniques", len({x["id"] for x in lignes}))
-              print("RESULTAT dates", dates[0], dates[-1], "par mois", Counter(d[:7] for d in dates).most_common(8))
-              print("RESULTAT formats de date", Counter(len(d) for d in dates))
-              print("RESULTAT avec montant", sum(1 for x in lignes if x.get("fee_eur")), "montant 0", sum(1 for x in lignes if x.get("fee_eur") == 0))
-              print("RESULTAT vides", {c: sum(1 for x in lignes if x.get(c) in (None, "")) for c in lignes[0]})
-              print("RESULTAT libelles", Counter(str(x.get("fee_description"))[:30] for x in lignes).most_common(15))
-              print("RESULTAT types", Counter((x.get("transfer_type"), "montant" if x.get("fee_eur") else str(x.get("fee_description"))[:15]) for x in lignes).most_common(15))
+                  print("RESULTAT", chemin, p, "HTTP", r.status_code, r.text[:200])
+                  return {}
+              return r.json()
+
+
+          def lot(n, **p):
+              out = []
+              for o in range(0, n, 100):
+                  out += page("transfers/", limit=100, offset=o, **p).get("results") or []
+              return out
+
+
+          print("RESULTAT payants total", page("transfers/", limit=1, has_fee="true").get("count"))
+          for debut in ("2026-06-01", "2026-10-19", "2026-12-01"):
+              print("RESULTAT depuis", debut, "tous", page("transfers/", limit=1, date_from=debut).get("count"),
+                    "payants", page("transfers/", limit=1, date_from=debut, has_fee="true").get("count"))
+          pay = lot(500, has_fee="true")
+          d = sorted(x["transfer_date"] for x in pay)
+          print("RESULTAT 500 payants", d[0], d[-1], "somme M", round(sum(x["fee_eur"] for x in pay) / 1e6, 2),
+                "max M", max(x["fee_eur"] for x in pay) / 1e6, "types", Counter(x["transfer_type"] for x in pay))
+          for x in sorted(pay, key=lambda x: -x["fee_eur"])[:4]:
+              print("RESULTAT   top", x["transfer_date"], x["player"], x["from_team_name"], ">", x["to_team_name"], x["fee_eur"], x["fee_description"], x["transfer_type"])
+          ete = lot(400, date_from="2026-08-25", date_to="2026-09-01")
+          tout = ete + lot(400)
+          print("RESULTAT ete", len(ete), "payants", sum(1 for x in ete if x["fee_eur"]))
+          print("RESULTAT libelles par type", Counter((x["transfer_type"], x["fee_description"] if not x["fee_eur"] else "montant") for x in tout).most_common(25))
+          for t in sorted({x["transfer_type"] for x in tout}):
+              g = [x for x in tout if x["transfer_type"] == t]
+              print("RESULTAT type", t, "n", len(g), "meme club", sum(1 for x in g if x["from_team_name"] == x["to_team_name"]),
+                    "depart", Counter(x["from_team_name"] for x in g).most_common(2), "arrivee", Counter(x["to_team_name"] for x in g).most_common(3))
+          for t in (1, 2, 4, 6, 7):
+              for x in [x for x in tout if x["transfer_type"] == t][:4]:
+                  h = page(f"players/{x['player']['id']}/transfers/")
+                  h = h.get("results") or h.get("transfers") or [] if isinstance(h, dict) else h
+                  print("RESULTAT parcours type", t, "|", " ; ".join(
+                      f"{y.get('transfer_date')} {y.get('from_team_name')}>{y.get('to_team_name')} [{y.get('transfer_type')}]" for y in h[:4]))
           PY
           python essai.py
