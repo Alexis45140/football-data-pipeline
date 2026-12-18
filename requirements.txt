@@ -2,4 +2,5 @@ requests
 pandas
 python-dotenv
 google-cloud-bigquery
+dbt-core>=1.12,<1.13
 dbt-bigquery>=1.10,<2.0
