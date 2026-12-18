@@ -7,8 +7,8 @@ on:
   workflow_dispatch:
     inputs:
       pages:
-        description: "Nombre de pages API a extraire (une requete par page)"
-        default: "2"
+        description: "Pages de 100 transferts a lire dans chaque flux"
+        default: "5"
 
 # Deux runs simultanes ecriraient dans la meme table
 concurrency:
@@ -41,13 +41,13 @@ jobs:
 
       - name: Extract
         env:
-          RAPIDAPI_KEY: ${{ secrets.RAPIDAPI_KEY }}
-          # Quota RapidAPI : 100 requetes par mois, une par page de 50 transferts.
-          # 2 pages par jour : 62 requetes au plus sur un mois de 31 jours.
-          EXTRACT_PAGES: ${{ inputs.pages || '2' }}
+          BSD_API_KEY: ${{ secrets.BSD_API_KEY }}
+          # 2 flux de 5 pages : 10 requetes par jour
+          EXTRACT_PAGES: ${{ inputs.pages || '5' }}
         run: python scripts/extract_transfers.py
 
       - name: Transform
+        id: transform
         env:
           GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
         run: |
@@ -56,7 +56,8 @@ jobs:
           dbt build --target prod
 
       - name: Documentation
-        if: always()
+        # Sans Transform, pas de profiles.yml : l'etape echouait et masquait la vraie erreur
+        if: always() && steps.transform.outcome != 'skipped'
         env:
           GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
         run: dbt docs generate --target prod
