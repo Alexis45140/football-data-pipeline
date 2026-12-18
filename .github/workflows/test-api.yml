@@ -1,7 +1,7 @@
 name: test-api
 
-# Temporaire : trois requetes pour savoir quels points d'acces "Transfers"
-# repondent encore. N'ecrit rien dans BigQuery. A supprimer ensuite.
+# Temporaire : mesure la source Bzzoiro avant d'adapter le pipeline.
+# N'ecrit rien dans BigQuery. A supprimer ensuite.
 on:
   push:
     branches: [fix/reponse-api]
@@ -21,43 +21,43 @@ jobs:
       - run: pip install requests
       - name: Test
         env:
-          RAPIDAPI_KEY: ${{ secrets.RAPIDAPI_KEY }}
+          BSD_API_KEY: ${{ secrets.BSD_API_KEY }}
         run: |
           cat > essai.py <<'PY'
           import json
           import os
+          from collections import Counter
 
           import requests
 
-          HOST = "free-api-live-football-data.p.rapidapi.com"
-          APPELS = [
-              ("football-get-top-transfers", {"page": "1"}),
-              ("football-get-market-value-transfers", {"page": "1"}),
-              ("football-get-league-transfers", {"leagueid": "47"}),
-          ]
-          for chemin, params in APPELS:
-              try:
-                  r = requests.get(
-                      f"https://{HOST}/{chemin}",
-                      params=params,
-                      headers={"x-rapidapi-key": os.environ["RAPIDAPI_KEY"], "x-rapidapi-host": HOST},
-                      timeout=30,
-                  )
-              except requests.RequestException as e:
-                  print("RESULTAT", chemin, type(e).__name__)
-                  continue
-              reste = r.headers.get("x-ratelimit-requests-remaining")
-              print("RESULTAT", chemin, "HTTP", r.status_code, "quota restant", reste)
-              try:
-                  corps = r.json()
-              except ValueError:
-                  print("RESULTAT   pas du JSON :", r.text[:200])
-                  continue
-              rep = corps.get("response") if isinstance(corps, dict) else corps
-              if isinstance(rep, dict):
-                  for cle, v in rep.items():
-                      if isinstance(v, list):
-                          print("RESULTAT   liste", cle, len(v), json.dumps(v[:1], ensure_ascii=False)[:900])
-              print("RESULTAT   brut", json.dumps(corps, ensure_ascii=False)[:300])
+          URL = "https://sports.bzzoiro.com/api/v2/transfers/"
+          lignes = []
+          for offset in range(0, 500, 100):
+              r = requests.get(
+                  URL,
+                  params={"limit": 100, "offset": offset},
+                  headers={"Authorization": f"Token {os.environ['BSD_API_KEY'].strip()}"},
+                  timeout=60,
+              )
+              print("RESULTAT offset", offset, "HTTP", r.status_code)
+              if r.status_code != 200:
+                  print("RESULTAT   ", r.text[:300])
+                  break
+              corps = r.json()
+              lot = corps.get("results") or []
+              lignes += lot
+              if offset == 0:
+                  print("RESULTAT total annonce", corps.get("count"), "cles", list(lot[0]) if lot else None)
+                  for x in lot[:2]:
+                      print("RESULTAT exemple", json.dumps(x, ensure_ascii=False))
+          if lignes:
+              dates = sorted(x["transfer_date"] for x in lignes if x.get("transfer_date"))
+              print("RESULTAT lignes", len(lignes), "ids uniques", len({x["id"] for x in lignes}))
+              print("RESULTAT dates", dates[0], dates[-1], "par mois", Counter(d[:7] for d in dates).most_common(8))
+              print("RESULTAT formats de date", Counter(len(d) for d in dates))
+              print("RESULTAT avec montant", sum(1 for x in lignes if x.get("fee_eur")), "montant 0", sum(1 for x in lignes if x.get("fee_eur") == 0))
+              print("RESULTAT vides", {c: sum(1 for x in lignes if x.get(c) in (None, "")) for c in lignes[0]})
+              print("RESULTAT libelles", Counter(str(x.get("fee_description"))[:30] for x in lignes).most_common(15))
+              print("RESULTAT types", Counter((x.get("transfer_type"), "montant" if x.get("fee_eur") else str(x.get("fee_description"))[:15]) for x in lignes).most_common(15))
           PY
           python essai.py
