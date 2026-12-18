@@ -1,0 +1,63 @@
+name: test-api
+
+# Temporaire : trois requetes pour savoir quels points d'acces "Transfers"
+# repondent encore. N'ecrit rien dans BigQuery. A supprimer ensuite.
+on:
+  push:
+    branches: [fix/reponse-api]
+    paths: [.github/workflows/test-api.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests
+      - name: Test
+        env:
+          RAPIDAPI_KEY: ${{ secrets.RAPIDAPI_KEY }}
+        run: |
+          cat > essai.py <<'PY'
+          import json
+          import os
+
+          import requests
+
+          HOST = "free-api-live-football-data.p.rapidapi.com"
+          APPELS = [
+              ("football-get-top-transfers", {"page": "1"}),
+              ("football-get-market-value-transfers", {"page": "1"}),
+              ("football-get-league-transfers", {"leagueid": "47"}),
+          ]
+          for chemin, params in APPELS:
+              try:
+                  r = requests.get(
+                      f"https://{HOST}/{chemin}",
+                      params=params,
+                      headers={"x-rapidapi-key": os.environ["RAPIDAPI_KEY"], "x-rapidapi-host": HOST},
+                      timeout=30,
+                  )
+              except requests.RequestException as e:
+                  print("RESULTAT", chemin, type(e).__name__)
+                  continue
+              reste = r.headers.get("x-ratelimit-requests-remaining")
+              print("RESULTAT", chemin, "HTTP", r.status_code, "quota restant", reste)
+              try:
+                  corps = r.json()
+              except ValueError:
+                  print("RESULTAT   pas du JSON :", r.text[:200])
+                  continue
+              rep = corps.get("response") if isinstance(corps, dict) else corps
+              if isinstance(rep, dict):
+                  for cle, v in rep.items():
+                      if isinstance(v, list):
+                          print("RESULTAT   liste", cle, len(v), json.dumps(v[:1], ensure_ascii=False)[:900])
+              print("RESULTAT   brut", json.dumps(corps, ensure_ascii=False)[:300])
+          PY
+          python essai.py
