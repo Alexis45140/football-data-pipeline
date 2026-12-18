@@ -1,6 +1,7 @@
 """Extraction des transferts depuis RapidAPI vers la table brute BigQuery."""
 
 import argparse
+import json
 import logging
 import os
 import sys
@@ -30,13 +31,33 @@ RAW_SCHEMA = [
 log = logging.getLogger("extract")
 
 
+def read_transfers(payload, page):
+    """Liste des transferts d'une reponse 200, ou une erreur qui montre le recu.
+
+    Un 200 ne garantit pas le contenu : le 30/11/2026 l'API a change la forme
+    de sa reponse, et une liste absente passait pour une page vide.
+    """
+    response = payload.get("response") if isinstance(payload, dict) else None
+    transfers = response.get("transfers") if isinstance(response, dict) else None
+
+    recu = json.dumps(payload, ensure_ascii=False)[:500]
+
+    if not isinstance(transfers, list):
+        raise TypeError(f"page {page}: reponse 200 sans liste de transferts : {recu}")
+
+    if not transfers:
+        log.warning("page %s: liste de transferts vide : %s", page, recu)
+
+    return transfers
+
+
 def fetch_page(session, page, max_retries=3):
     """Une page de l'API. Retry sur 429 et 5xx, le reste remonte."""
     for attempt in range(1, max_retries + 1):
         response = session.get(API_URL, params={"page": str(page)}, timeout=30)
 
         if response.status_code == 200:
-            return response.json().get("response", {}).get("transfers", [])
+            return read_transfers(response.json(), page)
 
         if response.status_code == 429 or response.status_code >= 500:
             wait = 2 ** attempt
