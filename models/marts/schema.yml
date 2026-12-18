@@ -5,6 +5,11 @@ models:
     description: >
       Table de faits alimentant le dashboard, reconstruite a chaque run
       depuis l'historique accumule dans transfers_bsd_raw.
+    tests:
+      # Aucune ligne perdue entre le staging et la table ecrite
+      - dbt_utils.equal_rowcount:
+          arguments:
+            compare_model: ref('stg_football_transfers')
     columns:
       - name: transfer_id
         tests:
@@ -19,6 +24,3 @@ models:
               arguments:
                 min_value: 0
                 inclusive: true
-      - name: type_transfert
-        tests:
-          - not_null

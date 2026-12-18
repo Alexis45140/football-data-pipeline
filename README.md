@@ -44,7 +44,7 @@ flowchart LR
         B["🐍 Extraction Python<br/>pagination · retry"]
         C["📦 BigQuery<br/>transfers_bsd_raw<br/>append horodaté"]
         D["🔧 dbt staging<br/>vue : typage<br/>+ déduplication"]
-        E["⭐ dbt mart<br/>table de faits<br/>partitionnée"]
+        E["⭐ dbt mart<br/>table de faits<br/>clusterisée"]
         B --> C --> D --> E
     end
 
@@ -140,7 +140,9 @@ deduplicated as (
 
 ### 3. Mart — `fct_transfer_analysis` *(table)*
 
-Table de faits consommée par Power BI, **partitionnée par mois** sur `date_transfert` et **clusterisée** sur `type_transfert`.
+Table de faits consommée par Power BI, **clusterisée** sur `type_transfert`.
+
+Elle n'est volontairement **pas partitionnée** par date de transfert : le bac à sable BigQuery supprime toute partition de plus de 60 jours, sans erreur, et les transferts anciens disparaîtraient dès l'écriture.
 
 <details>
 <summary>Voir la configuration</summary>
@@ -148,7 +150,6 @@ Table de faits consommée par Power BI, **partitionnée par mois** sur `date_tra
 ```sql
 {{ config(
     materialized='table',
-    partition_by={'field': 'date_transfert', 'data_type': 'timestamp', 'granularity': 'month'},
     cluster_by=['type_transfert']
 ) }}
 ```
@@ -164,7 +165,7 @@ Dix tests dbt sur les deux couches, plus un seuil de fraîcheur sur la source.
 | Couche | Ce qui est vérifié |
 |---|---|
 | `stg_football_transfers` | `transfer_id` unique et non nul · joueur et type de transfert non nuls · montant non nul dès que la source publie un prix en euros |
-| `fct_transfer_analysis` | `transfer_id` unique et non nul · montant non nul dès qu'un prix en euros est publié, et jamais négatif · type de transfert non nul |
+| `fct_transfer_analysis` | `transfer_id` unique et non nul · montant non nul dès qu'un prix en euros est publié, et jamais négatif · **autant de lignes que dans le staging** |
 | Source `transfers_bsd_raw` | Fraîcheur : alerte au-delà de 26 h, échec au-delà de 72 h |
 
 `dbt build` enchaîne modèles et tests dans l'ordre du graphe et **s'arrête au premier échec**. Un changement de schéma côté API casse le run au lieu de se propager silencieusement jusqu'au dashboard.
@@ -213,7 +214,7 @@ prod:
 > Le projet tourne sur un **bac à sable BigQuery** — un projet GCP sans compte de facturation. Deux contraintes en découlent, assumées.
 
 - **Pas de DML.** `INSERT`, `UPDATE`, `DELETE` et `MERGE` sont refusés. Le mart est donc reconstruit par `CREATE TABLE AS SELECT` au lieu d'un `merge` incrémental. À ce volume la différence de coût est nulle ; elle deviendrait significative à partir de quelques millions de lignes, où l'incrémental s'imposerait.
-- **Rétention de 60 jours.** Toute table du sandbox expire au bout de 60 jours. L'historique accumulé est donc une fenêtre glissante de 60 jours, pas un historique complet.
+- **Rétention de 60 jours.** Toute table du sandbox expire au bout de 60 jours, et toute partition dont la date a plus de 60 jours est supprimée. L'historique accumulé est donc une fenêtre glissante de 60 jours, pas un historique complet.
 
 Activer la facturation lève les deux limites d'un coup, sans quitter le free tier (1 Tio de requêtes et 10 Gio de stockage gratuits par mois). À ce volume, la facture resterait à zéro.
 
