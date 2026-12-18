@@ -6,8 +6,8 @@ sources:
     database: "{{ env_var('GCP_PROJECT', 'my-project-foot-496012') }}"
     schema: "{{ env_var('BQ_DATASET', 'football_data') }}"
     tables:
-      - name: transfers_raw
-        description: Un append par execution du pipeline, partitionne sur _extracted_at
+      - name: transfers_bsd_raw
+        description: Source Bzzoiro depuis le 18/12/2026. Un append par execution du pipeline, partitionne sur _extracted_at
         config:
           loaded_at_field: _extracted_at
           freshness:

@@ -5,7 +5,7 @@ models:
     description: Transferts typés et dédoublonnés, une ligne par transfert
     columns:
       - name: transfer_id
-        description: Hash joueur + club d'arrivée + date, clé de déduplication
+        description: Hash joueur + date + type + club de départ, clé de déduplication
         tests:
           - unique
           - not_null
@@ -13,11 +13,16 @@ models:
         tests:
           - not_null
       - name: montant
-        description: Montant en euros, 0 pour un transfert libre ou un prêt sec
+        description: Montant en euros, 0 pour un transfert libre, null si la source ne le connaît pas
         tests:
-          - not_null
+          - not_null:
+              config:
+                where: "montant_publie like '%€%'"
+      - name: montant_publie
+        description: Montant tel que la source l'écrit (« 145M € », « Free », « - », « Unknown »)
       - name: date_transfert
         description: Null si l'API a renvoyé une date hors format ISO
       - name: type_transfert
+        description: Déduit du code de la source (contract, on loan, end of loan, released, other)
         tests:
           - not_null

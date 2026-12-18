@@ -26,7 +26,7 @@
 |---|---|
 | **Ce que ça fait** | Extrait les transferts de football depuis une API, les charge dans BigQuery, les transforme avec dbt et les restitue dans Power BI |
 | **Ce qui le déclenche** | Un workflow GitHub Actions, tous les jours à 06:00 UTC |
-| **Ce qu'on voit** | 500 transferts, 453,11 M€ cumulés, 906,22 K€ en moyenne, 451 contrats définitifs pour 49 prêts |
+| **Ce qu'on voit** | 500 transferts, 453,11 M€ cumulés, 906,22 K€ en moyenne, 451 contrats définitifs pour 49 prêts (extraction de la [première source](#changement-de-source)) |
 | **Ce qui le protège** | 10 tests dbt qui arrêtent le run avant le dashboard, un lint et une validation du graphe dbt sur chaque PR |
 | **Ce que je recommande** | Garder la reconstruction complète du mart à ce volume (500 transferts) : un `merge` incrémental ne s'impose qu'à partir de quelques millions de lignes, et demande d'activer la facturation BigQuery |
 | **Ce qu'il ne fait pas** | Pas de `merge` incrémental, pas d'historique au-delà de 60 jours, rapport Power BI rafraîchi à la main — [et c'est assumé](#limites-connues) |
@@ -37,12 +37,12 @@
 
 ```mermaid
 flowchart LR
-    A["🌐 API Football<br/>RapidAPI"]
+    A["🌐 API Football<br/>Bzzoiro"]
 
     subgraph orch ["⏰ GitHub Actions — tous les jours à 06:00 UTC"]
         direction LR
         B["🐍 Extraction Python<br/>pagination · retry"]
-        C["📦 BigQuery<br/>transfers_raw<br/>append horodaté"]
+        C["📦 BigQuery<br/>transfers_bsd_raw<br/>append horodaté"]
         D["🔧 dbt staging<br/>vue : typage<br/>+ déduplication"]
         E["⭐ dbt mart<br/>table de faits<br/>partitionnée"]
         B --> C --> D --> E
@@ -62,7 +62,7 @@ flowchart LR
     style orch fill:#eef4ff,stroke:#2088FF,stroke-width:2px,color:#0b4da2
 ```
 
-**Pourquoi ELT et pas ETL ?** On charge le brut tel quel, on transforme ensuite dans l'entrepôt. `transfers_raw` n'est jamais écrasée : chaque run y ajoute un lot horodaté. C'est elle qui porte l'historique ; tout ce que dbt construit au-dessus est recalculable à tout moment, donc jetable sans risque.
+**Pourquoi ELT et pas ETL ?** On charge le brut tel quel, on transforme ensuite dans l'entrepôt. `transfers_bsd_raw` n'est jamais écrasée : chaque run y ajoute un lot horodaté. C'est elle qui porte l'historique ; tout ce que dbt construit au-dessus est recalculable à tout moment, donc jetable sans risque.
 
 ---
 
@@ -71,7 +71,7 @@ flowchart LR
 | Outil | Rôle |
 |---|---|
 | **Python 3.11** — requests, pandas, google-cloud-bigquery | Extraction de l'API et chargement dans l'entrepôt |
-| **RapidAPI** — Free API Live Football Data | Source des transferts |
+| **[Bzzoiro](https://sports.bzzoiro.com/docs/football/)** — API football, flux des transferts | Source des transferts |
 | **Google BigQuery** | Entrepôt de données |
 | **dbt Core 1.12** | Transformations SQL, tests, documentation |
 | **GitHub Actions** | Orchestration planifiée et intégration continue |
@@ -84,12 +84,15 @@ flowchart LR
 
 ### 1. Extraction — `scripts/extract_transfers.py`
 
-Parcourt les pages de l'API, met les champs à plat, dédoublonne le lot, puis écrit **directement** dans BigQuery. Pas de CSV intermédiaire : rien à committer entre deux runs.
+Lit deux flux de l'API (les 500 derniers mouvements, puis les 500 derniers transferts payants), met les champs à plat, dédoublonne le lot, puis écrit **directement** dans BigQuery. Pas de CSV intermédiaire : rien à committer entre deux runs.
 
-Trois décisions qui comptent pour un run planifié, que personne ne surveille :
+Pourquoi deux flux ? Hors mercato, presque aucun mouvement récent ne porte de montant : un seul sur les 500 derniers, mesuré le 18/12/2026.
+
+Quatre décisions qui comptent pour un run planifié, que personne ne surveille :
 
 - les appels **rejouent sur 429 et 5xx** avec un backoff exponentiel, trois tentatives ;
-- le script **sort en code 1** si rien n'est récupéré — sans quoi un run vide passerait pour un succès ;
+- le script **sort en code 1** si l'un des deux flux est vide — sans quoi un run vide passerait pour un succès ;
+- une réponse 200 **sans liste de transferts** arrête le run et affiche ce que l'API a renvoyé ;
 - le chargement est un **append partitionné** sur `_extracted_at`, jamais un écrasement.
 
 <details>
@@ -109,9 +112,11 @@ job.result()
 
 ### 2. Staging — `stg_football_transfers` *(vue)*
 
-Type les colonnes, construit une clé `transfer_id` et dédoublonne. **C'est la pièce centrale :** l'API renvoie une fenêtre glissante, donc le même transfert revient à chaque run.
+Type les colonnes, traduit les codes de la source (transfert, prêt, retour de prêt, départ), construit une clé `transfer_id` et dédoublonne. **C'est la pièce centrale :** l'API renvoie une fenêtre glissante, donc le même transfert revient à chaque run.
 
-> Sur les trois premiers runs, **1 048 lignes brutes accumulées se sont réduites à 499 transferts uniques** dans le mart.
+Un montant inconnu reste `null` : la source écrit 0 aussi bien pour un transfert libre que pour un montant non publié, et les confondre fausserait la moyenne.
+
+> Sur les trois premiers runs, avec la première source, **1 048 lignes brutes accumulées se sont réduites à 499 transferts uniques** dans le mart.
 
 <details>
 <summary>Voir la déduplication</summary>
@@ -148,7 +153,7 @@ Table de faits consommée par Power BI, **partitionnée par mois** sur `date_tra
 ) }}
 ```
 
-Elle est reconstruite à chaque run depuis l'intégralité de `transfers_raw`. L'accumulation se joue donc en amont, dans la couche brute, pas dans le mart — voir *[Limites connues](#limites-connues)*.
+Elle est reconstruite à chaque run depuis l'intégralité de `transfers_bsd_raw`. L'accumulation se joue donc en amont, dans la couche brute, pas dans le mart — voir *[Limites connues](#limites-connues)*.
 
 </details>
 
@@ -158,9 +163,9 @@ Dix tests dbt sur les deux couches, plus un seuil de fraîcheur sur la source.
 
 | Couche | Ce qui est vérifié |
 |---|---|
-| `stg_football_transfers` | `transfer_id` unique et non nul · joueur, montant et type de transfert non nuls |
-| `fct_transfer_analysis` | `transfer_id` unique et non nul · montant non nul et jamais négatif · type de transfert non nul |
-| Source `transfers_raw` | Fraîcheur : alerte au-delà de 26 h, échec au-delà de 72 h |
+| `stg_football_transfers` | `transfer_id` unique et non nul · joueur et type de transfert non nuls · montant non nul dès que la source publie un prix en euros |
+| `fct_transfer_analysis` | `transfer_id` unique et non nul · montant non nul dès qu'un prix en euros est publié, et jamais négatif · type de transfert non nul |
+| Source `transfers_bsd_raw` | Fraîcheur : alerte au-delà de 26 h, échec au-delà de 72 h |
 
 `dbt build` enchaîne modèles et tests dans l'ordre du graphe et **s'arrête au premier échec**. Un changement de schéma côté API casse le run au lieu de se propager silencieusement jusqu'au dashboard.
 
@@ -184,7 +189,7 @@ Dans *Settings → Secrets and variables → Actions* :
 
 | Secret | Contenu |
 |---|---|
-| `RAPIDAPI_KEY` | Clé RapidAPI |
+| `BSD_API_KEY` | Clé de l'API Bzzoiro (compte gratuit) |
 | `GCP_PROJECT` | ID du projet Google Cloud |
 | `GCP_SA_KEY` | JSON complet du compte de service |
 
@@ -214,7 +219,15 @@ Activer la facturation lève les deux limites d'un coup, sans quitter le free ti
 
 Le rafraîchissement Power BI reste par ailleurs manuel tant que le rapport est un `.pbix` local.
 
-L'API, enfin, est limitée à 100 requêtes par mois, une requête par page de 50 transferts. Le run quotidien extrait donc 2 pages, soit 62 requêtes au plus sur un mois de 31 jours : à 10 pages par jour, le quota s'épuisait en une dizaine de jours, et le run s'arrêtait en erreur sur une réponse HTTP 429.
+Côté source, trois limites :
+
+- la fenêtre est de 500 mouvements par flux. En plein mercato, il peut s'en publier davantage en une journée : le flux des mouvements n'est alors pas exhaustif ;
+- la source ne documente pas ses codes de type. Leur sens est déduit des parcours de joueurs, et ce qui reste ambigu est classé `other` ;
+- elle publie parfois deux fois le même mouvement, avec deux orthographes d'un club. La clé de déduplication ignore donc le club d'arrivée ; deux orthographes du club de départ passent encore.
+
+### Changement de source
+
+Jusqu'au 29/11/2026, les transferts venaient de Free API Live Football Data (RapidAPI). Depuis, tous ses points d'accès « Transfers » répondent 200 avec un message d'échec, et le pipeline s'est arrêté en erreur plutôt que de charger du vide. La source est Bzzoiro depuis le 18/12/2026, dans une table brute à part pour ne pas mélanger deux référentiels.
 
 ---
 
@@ -222,13 +235,13 @@ L'API, enfin, est limitée à 100 requêtes par mois, une requête par page de 5
 
 Le mart alimente un rapport Power BI : trois KPI (nombre de transferts, montant total, montant moyen), l'évolution des montants dans le temps, le top 10 des transferts les plus chers, la répartition entre contrats définitifs et prêts, et des filtres par type et par club.
 
-La capture d'écran en haut de cette page correspond à une extraction de **500 transferts**, pour **453,11 M€** cumulés.
+La capture d'écran en haut de cette page correspond à une extraction de **500 transferts**, pour **453,11 M€** cumulés, faite avec la première source. Le rapport n'a pas encore été rafraîchi sur la nouvelle.
 
 ---
 
 ## Exécution locale
 
-**Prérequis :** Docker Desktop · un projet GCP avec BigQuery et une clé de compte de service · une clé RapidAPI.
+**Prérequis :** Docker Desktop · un projet GCP avec BigQuery et une clé de compte de service · une clé Bzzoiro (gratuite).
 
 **Configuration** — ces trois fichiers sont ignorés par git :
 
@@ -240,7 +253,7 @@ La capture d'écran en haut de cette page correspond à une extraction de **500 
 
 ```powershell
 docker-compose build
-docker-compose run extract          # API -> transfers_raw
+docker-compose run extract          # API -> transfers_bsd_raw
 docker-compose run dbt deps
 docker-compose run dbt build        # modèles + tests
 docker-compose down --remove-orphans

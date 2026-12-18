@@ -4,7 +4,7 @@ models:
   - name: fct_transfer_analysis
     description: >
       Table de faits alimentant le dashboard, reconstruite a chaque run
-      depuis l'historique accumule dans transfers_raw.
+      depuis l'historique accumule dans transfers_bsd_raw.
     columns:
       - name: transfer_id
         tests:
@@ -12,7 +12,9 @@ models:
           - not_null
       - name: montant
         tests:
-          - not_null
+          - not_null:
+              config:
+                where: "montant_publie like '%€%'"
           - dbt_utils.accepted_range:
               arguments:
                 min_value: 0
